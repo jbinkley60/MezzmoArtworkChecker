@@ -14,3 +14,5 @@ Local					# Userposter artwork output folder location.  Options are Local or Ser
 Local                                   # NFO / Series.xml output folder.  Local or folder location (i.e. v:\mezzmo\folder\ )
 10					# Number of Mezzmo database backups to retain.  0 is unlimited.  10 is default
 50					# Minimum disk space (GB) to perform Mezzmo database backups.  50GB is default
+Yes					# Get Guest stars when creating TV show NFO files and updating Mezzmo database.  Yes is default
+No					# Create TV show and Movie NFO / artwork subfolders vs. single folder.  No is default 

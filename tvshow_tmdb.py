@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # #!/usr/bin/python
 import urllib.request, urllib.parse, urllib.error
-import json, os, io, sys, time, pickle
+import json, os, io, sys, time, pickle, re
 import requests
 from datetime import datetime
 from common import genLog, openActorDB, openMezzmoDB
@@ -16,8 +16,8 @@ episode_credits_url = 'https://api.themoviedb.org/3/tv/{}/season/{}/episode/{}/c
 ratings_url = 'https://api.themoviedb.org/3/tv/{}/content_ratings?'
 poster_base = 'https://image.tmdb.org/t/p/w500'
 backdrop_base = 'https://image.tmdb.org/t/p/original'
-version_name = 'version v1.0.25'
-version  = "1.0.25"
+version_name = 'version v1.0.26'
+version  = "1.0.26"
 headers = {'User-Agent': 'Mezzmo Artwork Checker ' + version}
 tmdb_key = ''
 imgsize = "w300"
@@ -25,7 +25,7 @@ tmdb_lang = 'en'
 file = ''
 
 
-def selectTVshow(key, imagesize, language, nfolocation):     # Select TV Show from TMDB
+def selectTVshow(key, imagesize, language, nfolocation, subfold):     # Select TV Show from TMDB
 
     try:
         global tmdb_key, imgsize, tmdb_lang
@@ -44,20 +44,19 @@ def selectTVshow(key, imagesize, language, nfolocation):     # Select TV Show fr
 
         if len(tvshowlist) == 0:
             mgenlog = 'No matching TV Shows found'
-            print('\n No matching TV Shows found')
-            #genLog(mgenlog, 'Yes')
-            sys.exit()
+            #print('\n No matching TV Shows found')
+            genLog(mgenlog)
+            input('\n' + mgenlog + '. Hit Enter to continue')
         else:
             tvselection = getTvShowSelection(tvshowlist)
         if tvselection == 0:
             print('\n No TV show selected')
-
         else:
             tvshowdetails = getTVShowDetails(tmdb_key, tvselection)
         if tvshowdetails == 0:
             print(' No TV Show details received.')
         else:
-            parseTvShowDetails(tvshowdetails, nfolocation)    
+            parseTvShowDetails(tvshowdetails, nfolocation, subfold)    
 
         input('\nHit Enter to continue')
 
@@ -78,6 +77,7 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
         tmdb_lang = ac_config['language']
         uplocation = ac_config['uplocation']
         nfolocation = ac_config['nfolocation']
+        subfold = ac_config['subfold']
 
         tmdb_key = key                                                  # Set global value of TMDb key
 
@@ -121,7 +121,7 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
                 print("\t\tSelect TV Show Series to Update Mezzmo Episode metadata\n\n")
             for x in range(len(dbtuples)):
                 print(str(x+1) + "\t" + dbtuples[x][1])
-            choice = input('\n Enter number of TV Show to get episodes or 0 to exit ?\n')          
+            choice = input('\n Enter number of TV Show to get episodes or 0 to exit ? ')          
             if choice == "0":
                 db.close()
                 return
@@ -144,9 +144,29 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
         mgenlog = 'Mezzmo TV Show selected: ' + seriesID
         genLog(mgenlog)
         #print(tvshow + "  " + seriesID)
-
-        season =  input('\n Enter season number to get episodes or 0 for all seasons ?\n')
-        if season != '0' and len(season) != 0:
+        
+        securr =  db.execute('select disc, count(disc) from mgofile inner join MGOFileAlbumRelationship \
+        on MGOFileAlbumRelationship.FileID = mgofile.ID where MGOFileAlbumRelationship.ID = ? GROUP BY  \
+        disc', (seriesID,))
+        setuples = securr.fetchall()
+        season = ''
+        slist = ['0', 'x']
+        if len(setuples) > 0:
+            for setuple in setuples:
+                slist.append(str(setuple[0]))                         # Generate a list of valid user options
+            while season.lower() not in slist:
+                os.system('cls')
+                print('\t' + tvshow +' Seasons Found\t\n')   
+                for setuple in setuples:
+                    print('Season - ' + str(setuple[0]) + '\tEpisodes - ' +  str(setuple[1]))
+                season =  input('\n Enter season number to get episodes, 0 for all seasons or X to return ? ')
+  
+        if season.lower() == 'x':
+            db.close()
+            mgenlog = 'User entered season: ' + season + '  and chose to return'
+            genLog(mgenlog)
+            return
+        elif season != '0' and len(season) != 0:
             episode =  input('\n Enter episode number to get episode or 0 for all episodes ?\n')
             season_print = season
             if episode == '0' or len(episode) == 0:
@@ -250,7 +270,15 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
             epdata = getTVEpisodeDetails(key, tvselection, season, episode)
             rfpos = detuples[x][0].rfind('\\')
             rfpos1 = detuples[x][0].rfind('.')
-            fname = nfolocation + detuples[x][0][rfpos+1:rfpos1] + ".nfo"
+            ftitle = detuples[x][0][rfpos+1:rfpos1]
+            nfofolder = getNFOfolder(nfolocation, subfold, tvshow)           # Calculate NFO folder location  
+            ftitle = filenameFix(ftitle)                                     # Fix invalid characters
+            #if nfolocation == 'local':                                      # Set NFO output folder location
+            #    nfofolder = 'nfo\\'
+            #else:
+            #    nfofolder = nfolocation
+  
+            fname = nfofolder + ftitle + ".nfo"
 
             #print(fname)
             #print(str(epdata))
@@ -258,7 +286,7 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
 
             #return
             if epdata != 0:                                                        # Episode found on TMDB
-                episode_dict = parseEpisodedata(tvshow, season, episode, epdata, sdata)
+                episode_dict = parseEpisodedata(ac_config, tvshow, season, episode, epdata, sdata)
                 #print(episode_dict)
 
                 actorlist = episode_dict.get('actorlist', None)                        # Build actor list for artwork fetching
@@ -269,6 +297,7 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
                             artworklists.append(actor)
 
                 if episode_dict != 0  and direct == 0:
+
                     nfofile = createEpisodeNfoFile(fname, tvshow, episode_dict)        # Create episode NFO file
                 elif episode_dict != 0  and direct == 1:
                     #print('MGOfile ID: ' + str(detuples[x][3]) + '\n')
@@ -321,7 +350,7 @@ def selectMezzmoTVShow(ac_config, option, nfochoice,  direct = 0):    # Searches
             print('\n')
             mgenlog = 'User chose to generate series.xml file'
             genLog(mgenlog)
-            parseTvShowDetails(sdata, nfolocation)                                        # Gernate series.xml
+            parseTvShowDetails(sdata, nfolocation, subfold)                              # Gernate series.xml
         else:
             return
 
@@ -496,7 +525,7 @@ def getTVShowDetails(tmdb_key, tvselection):                    # Get Movie deta
         return 0
 
 
-def parseTvShowDetails(mdata, nfolocation):                     # Parse JSON movie details data
+def parseTvShowDetails(mdata, nfolocation, subfold):           # Parse JSON movie details data
 
     try:
         global file
@@ -618,7 +647,7 @@ def parseTvShowDetails(mdata, nfolocation):                     # Parse JSON mov
                 ['writer', 'screenplay', 'short story']:
                     writerlist.append(name)
                 elif department.lower() in ['production'] and job.lower() in       \
-                ['producer']:
+                ['producer', 'executive producer', 'co-producer']:
                     producerlist.append(name)
                 elif department.lower() in ['directing'] and job.lower() in       \
                 ['director']:
@@ -644,17 +673,17 @@ def parseTvShowDetails(mdata, nfolocation):                     # Parse JSON mov
 
         title = title.replace(':', '-')                       # Eliminate invalid file name characters
 
-        if nfolocation == 'local':                            # Set NFO output folder location
-            nfofolder = 'nfo\\'
-        else:
-            nfofolder = nfolocation
+        #if nfolocation == 'local':                            # Set NFO output folder location
+        #    nfofolder = 'nfo\\'
+        #else:
+        #    nfofolder = nfolocation
 
         createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, collection, overview, \
-        genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist, nfofolder)
+        genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist, nfolocation, subfold)
  
-        getArtwork(title, mdata, nfofolder)
+        getArtwork(title, mdata, nfolocation, subfold)
 
-        createExtrasFile(title, id, vote_average, homepage, producerlist, actorlist, trailerlist, nfofolder)
+        createExtrasFile(title, id, vote_average, homepage, producerlist, actorlist, trailerlist, nfolocation, subfold)
         mgenlog = ' Mezzmo Artwork Checker NFO creation process completed.'
         genLog(mgenlog, 'Yes')       
 
@@ -665,9 +694,12 @@ def parseTvShowDetails(mdata, nfolocation):                     # Parse JSON mov
 
 
 def createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, collection, overview, \
-    genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist, nfofolder): 
+    genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist,         \
+    nfolocation, subfold): 
 
     try:
+        title = filenameFix(title)                                        # Fix invalid characters
+        nfofolder = getNFOfolder(nfolocation, subfold, title)             # Calculate NFO folder location    
         nfofile = nfofolder + title + '-series.xml'
         mgenlog = 'Target NFO file: ' + nfofile
         genLog(mgenlog)
@@ -765,11 +797,13 @@ def createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, col
         return 0
     
 
-def getArtwork(title, mdata, nfofolder):        # Generate artwork files
+def getArtwork(title, mdata, nfofolder, subfold):        # Generate artwork files
 
     try:
         if 'poster_path' in mdata.keys() and mdata['poster_path'] != None:
-            posterurl = poster_base + mdata['poster_path']        
+            posterurl = poster_base + mdata['poster_path']
+            title = filenameFix(title)                                    # Fix invalid characters
+            nfofolder = getNFOfolder(nfofolder, subfold, title)           # Calculate NFO folder location       
             posterfile = nfofolder + title + '-poster.jpg'
             folderfile =  nfofolder + title + '-folder.jpg'           
             resource = urllib.request.urlopen(posterurl)
@@ -789,8 +823,9 @@ def getArtwork(title, mdata, nfofolder):        # Generate artwork files
             genLog(mgenlog, 'Yes') 
 
         if 'backdrop_path' in mdata.keys() and mdata['backdrop_path'] != None:
-            backdropurl = backdrop_base + mdata['backdrop_path']        
-            backdropfile = nfofolder + title + '-fanart.jpg'        
+            backdropurl = backdrop_base + mdata['backdrop_path']
+            title = filenameFix(title)                                    # Fix invalid characters     
+            backdropfile = nfofolder + title + '-fanart.jpg'
             resource = urllib.request.urlopen(backdropurl)
             output = open(backdropfile,"wb")
             output.write(resource.read())
@@ -808,10 +843,12 @@ def getArtwork(title, mdata, nfofolder):        # Generate artwork files
         return 0
 
 
-def createExtrasFile(title, tmdb_id, vote_average, homepage, producerlist, actorlist, trailerlist, nfofolder):
+def createExtrasFile(title, tmdb_id, vote_average, homepage, producerlist, actorlist, trailerlist, nfofolder, subfold):
 
     try:
         #extfile = 'nfo\\' + title + '-extras.txt'
+        title = filenameFix(title)                                    # Fix invalid characters
+        nfofolder = getNFOfolder(nfofolder, subfold, title)           # Calculate NFO folder location    
         extfile = nfofolder + title + '-extras.txt'
         mgenlog = 'Target Extras file: ' + extfile
         genLog(mgenlog)
@@ -1037,10 +1074,11 @@ def createEpisodeNfoFile(nfofile, tvshow, episode_dict):  # Create episode NFO f
         return 0
 
 
-def parseEpisodedata(tvshow, season, episode, epdata, sdata):       # Parse Episode data and create episode dictionary
+def parseEpisodedata(ac_config, tvshow, season, episode, epdata, sdata):       # Parse Episode data and create episode dictionary
 
     try:
         #json_print(sdata)
+        getguest = ac_config['getguest']
 
         episode_dict = {}
         title = epdata.get('name', None)
@@ -1142,7 +1180,7 @@ def parseEpisodedata(tvshow, season, episode, epdata, sdata):       # Parse Epis
                             actorlist.append([name, order, userposter])
                             actcount += 1
             #print(guests)
-            if guests != None:
+            if guests != None and getguest == 'yes':
                 for actor in range(len(guests)):
                     role = guests[actor]['known_for_department']
                     name = guests[actor]['name']
@@ -1271,14 +1309,14 @@ def updateMezzmoEpisode(file_id, episode_dict, mezzconn, mezzfix, newseries = ''
                 values (?, ?)', (file_id, dstuple[0],))
             else:
                 db.execute('INSERT into MGOFileAlbum (Data) values (?)', (newseries,))          # If not add new series to Mezmo
-                mgenlog = 'Mezzmo TV Series not found and added to in MGOFileAlbum: ' + newseries
+                mgenlog = 'Mezzmo TV Series not found and added to MGOFileAlbum: ' + newseries
                 genLog(mgenlog, 'yes')
                 dscurr = db.execute('SELECT ID FROM MGOFileAlbum WHERE Data=?', (newseries,))   # Get new series ID from Mezzmo
                 dstuple = dscurr.fetchone()
                 del dscurr                                                                      # Update episode with new series ID
                 db.execute('INSERT into MGOFileAlbumRelationship (FileID, ID)     \
                 values (?, ?)', (file_id, dstuple[0],))
-            mgenlog = 'Series name updated to: ' + newseries
+            mgenlog = 'Series name updated for: ' + newseries
             genLog(mgenlog, 'Yes')
          
         db.execute('UPDATE MGOfile set Title=?, Description=?, Ranking=?, Month=?,     \
@@ -1489,9 +1527,44 @@ def nameConvert(actor_name):                   # Remove unicode characters from 
     except Exception as e:
         print (e)
         return actor_name
-        pass        
+        pass
 
 
+def filenameFix(input_file):                        # Remove characters which cannot be in a Windows file or path
+
+    invalid_chars = r'[\/\\:\*\?"<>\|]'
+    
+    cleaned = re.sub(invalid_chars, '_', input_file)
+
+    cleaned = cleaned.strip(" .").rstrip().replace(' _', '_').rstrip(' ')
+    
+    #print('Old name: ' + input_file + '   New name: ' + cleaned)
+    return cleaned
+
+
+def getNFOfolder(nfofolder, subfold, title):        # Determine proper NF folder location and check that folder exists
+
+    #input('Hit any key to continue')
+    if nfofolder == 'local':                        # Set determine base NFO output folder location
+        nfolocation = 'nfo\\'
+    else:
+        nfolocation = nfofolder
+
+    if subfold == 'no':
+        return nfolocation
+
+    #title = filenameFix(title)                     # Fix invalid characters in title for sub folders
+    nfosublocation = nfolocation + '\\' + title + '\\' 
+    print('NFO sublocation is: ' + nfosublocation)
+
+    if not os.path.exists(nfosublocation):         #  Check nfosublocation folder location
+        os.makedirs(nfosublocation)
+        mgenlog = 'NFO subfolder created: ' + nfosublocation
+        genLog(mgenlog)
+
+    return nfosublocation
+
+   
 def getActorImage(url, actor, image_size, artpath): # Get actor image file and save to userposter folder
   
         outfile = artpath + '\\' + actor + '.jpg'

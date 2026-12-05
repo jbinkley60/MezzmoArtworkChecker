@@ -1,20 +1,20 @@
 # -*- coding: utf-8 -*-
 # #!/usr/bin/python
 import urllib.request, urllib.parse, urllib.error
-import json, os, io, sys, pickle
+import json, os, io, sys, pickle, time
 import requests
 from datetime import datetime
-from common import genLog, openActorDB
+from common import genLog, openActorDB, openMezzmoDB
 from actor_tmdb import getImage, actorFile
-from tvshow_tmdb import selectTVshow, selectMezzmoTVShow
-from mezzmo_maint import mezzmomaintmenu
+from tvshow_tmdb import selectTVshow, selectMezzmoTVShow, filenameFix, getNFOfolder
+from mezzmo_maint import mezzmomaintmenu, backupresponse, checkMezzmo
 
 base_url = 'https://api.themoviedb.org/3/search/movie?'
 movie_url = 'https://api.themoviedb.org/3/movie/{}?'
 poster_base = 'https://image.tmdb.org/t/p/w500'
 backdrop_base = 'https://image.tmdb.org/t/p/original'
-version_name = 'version v1.0.25'
-version  = "1.0.25"
+version_name = 'version v1.0.26'
+version  = "1.0.26"
 headers = {'User-Agent': 'Mezzmo Artwork Checker ' + version}
 tmdb_key = ''
 imgsize = "w300"
@@ -29,9 +29,10 @@ def nfoMenu(ac_config, option):                     # NFO Main Menu
         tmdb_lang = ac_config['language']
         movie = rel_year = ''
         nfolocation = ac_config['nfolocation']
+        subfold = ac_config['subfold']
         #mezzmoposterpath = ac_config['mezzmoposterpath']
         #mezzmopath = ac_config['mezzmopath']
-        #mezzconn = ac_config['mezzconn']
+        mezzconn = ac_config['mezzconn']
         #mezzfull = ac_config['mezzfull']
         #uplocation = ac_config['uplocation']
 
@@ -51,7 +52,7 @@ def nfoMenu(ac_config, option):                     # NFO Main Menu
             print(' 1.  Creates Movie NFO file based upon title')
             print(' 2.  Creates TV Show series.xml file based upon title')
             print(' 3.  Creates TV Show Episode NFO files based upon title')      
-            print(' 4.  Directly Update Movie metadata in Mezzmo.  Future')
+            print(' 4.  Directly Update Movie metadata in Mezzmo')
             print(' 5.  Directly Update Episode(s) metadata in Mezzmo')
             print(' 6.  Future  ')
             print(' 7.  Future  ')
@@ -73,7 +74,7 @@ def nfoMenu(ac_config, option):                     # NFO Main Menu
                     #genLog(mgenlog, 'Yes')
                     sys.exit()
                 else:
-                    movieselection = getMovieSelection(movielist)
+                    movieselection = getMovieSelection(movielist, 'nfo')
                 if movieselection == 0:
                     print('\n No movie selected')
                 else:
@@ -81,13 +82,46 @@ def nfoMenu(ac_config, option):                     # NFO Main Menu
                 if moviedetails == 0:
                     print(' No movie details received.')
                 else:
-                    parseMovieDetails(moviedetails)
+                    parseMovieDetails(moviedetails, nfolocation, subfold)
             elif choice == '2':
-                selectTVshow(tmdb_key, imgsize, tmdb_lang, nfolocation)
+                selectTVshow(tmdb_key, imgsize, tmdb_lang, nfolocation, subfold)
             elif choice == '3':
                 selectMezzmoTVShow(ac_config, 'nfo', int(choice))                  
             elif choice == '4':
-                print('\n Scraping feature not implemented yet.')
+                movielist, movieID = selectMezzmoMovie(ac_config, 'meta', int(choice), 1)
+                
+                if len(movielist) == 0:
+                    mgenlog = 'No matching movies found'
+                    print('\n')
+                    genLog(mgenlog, 'Yes')
+                    movieselection = 0
+                else:
+                    movieselection = getMovieSelection(movielist, 'mezzmo')
+
+                if movieselection == 0:
+                    print('\n No movie selected')
+                else:
+                    moviedetails = getMovieDetails(tmdb_key, movieselection)
+
+                    if moviedetails != 0:
+                        #print(movieID + ' ' + str(moviedetails))
+                        movie_dict = parseMovieDetails(moviedetails, nfolocation, subfold, 1)
+                        mezzrunning = checkMezzmo(ac_config)     
+                        while mezzrunning == 0:
+                            os.system('cls')
+                            print('Mezzmo running detected.  You will need to shutdown Mezzmo to continue.')
+                            choicem = input('\nHave you shtudown Mezzmo (Y/N) or Enter X to Exit:  ')
+                            if choicem.lower() == 'x':
+                                return
+                            mezzrunning = checkMezzmo(ac_config)      
+                        backupresponse(ac_config)                                           # Prompt and perform backup if Mezzmo not running
+                        print("\n")
+                        mgenlog = 'Beginning Mezzmo metadata direct database updates.'
+                        genLog(mgenlog, 'yes')
+                        time.sleep(1.0)     
+                        updateMezzmoMovie(movieID, movie_dict, mezzconn)                    # Begin updating Mezzmo DB
+                        #input('Hit enter to continue')
+
             elif choice == '5':
                 selectMezzmoTVShow(ac_config, 'meta', int(choice), 1)
             elif choice == '10':
@@ -99,8 +133,105 @@ def nfoMenu(ac_config, option):                     # NFO Main Menu
 
     except Exception as e:
         print (e)
-        print(' There was an error getting the NFO menu')     
-           
+        print(' There was an error getting the NFO menu')
+
+
+def selectMezzmoMovie(ac_config, option, nfochoice,  direct = 0):    # Searches Mezzmo database for a list of matching Movie Titles
+
+        global tmdb_lang, uplocation, tmdb_key
+        key = ac_config['tmdb_key']
+        imgsize = ac_config['imgsize']
+        mezzmoposterpath = ac_config['mezzmoposterpath']
+        mezzmopath = ac_config['mezzmopath']
+        mezzconn = ac_config['mezzconn']
+        mezzfull = ac_config['mezzfull']
+        tmdb_lang = ac_config['language']
+        uplocation = ac_config['uplocation']
+        nfolocation = ac_config['nfolocation']
+        subfold = ac_config['subfold']
+
+        tmdb_key = key                                         # Set global value of TMDb key
+
+        movielist = []
+        movieID = 0
+        movietitle =  ''
+        movietitle = input('\n Enter Movie title  (i.e. Close Encounters) ?\n')
+        if len(movietitle) < 2:
+            return
+        if option == 'nfo':  
+            mgenlog = 'User selected to create NFO file(s) for movie: ' + movietitle
+            genLog(mgenlog)
+        else:
+            mgenlog = 'User selected to update Mezzmo movie metadata for: ' + movietitle
+            genLog(mgenlog)
+
+        db = openMezzmoDB(mezzconn)
+        #genLog('Mezzfull: ' + mezzfull + ' ' + str(len(mezzfull)))
+        if movietitle.endswith('-'):
+            target = movietitle.rstrip('-') + "%"
+        else:
+            target = "%" + movietitle + "%"
+
+        dbcurr = db.execute('SELECT ID, Title from MGOFile where Title like ? and    \
+        track = 0 LIMIT 20', (target,))
+
+        dbtuples = dbcurr.fetchall()
+        del dbcurr
+        
+        mgenlog = 'The number of movie matches: ' + str(len(dbtuples))
+        genLog(mgenlog) 
+        
+        #if str(len(dbtuples)):
+        #    print(str(dbtuples))
+        db.close()
+        if len(dbtuples) > 1:
+            # print(str(dbtuples))
+            os.system('cls')
+            if option == 'nfo':             
+                print("\t\tSelect Movie to Create NFO files\n\n")
+            else:
+                print("\t\tSelect Movie to Update Mezzmo metadata\n\n")
+            for x in range(len(dbtuples)):
+                print(str(x+1) + "\t" + dbtuples[x][1])
+            choice = input('\n Enter number of the Movie or 0 to exit ? ')          
+            if choice == "0":
+                #db.close()
+                return movielist, movieID 
+            else:
+                movie = dbtuples[int(choice) - 1][1]
+                movieID = str(dbtuples[int(choice) - 1][0])
+        elif len(dbtuples) == 1:
+            movie = dbtuples[0][1]
+            movieID =  str(dbtuples[0][0])
+            print('\n')
+            mgenlog = 'Exact movie found in Mezzmo: ' + dbtuples[0][1]
+            genLog(mgenlog, 'Yes')
+        else:
+            mgenlog = 'There were no matching movie titles found in the Mezzmo database.'
+            genLog(mgenlog, 'Yes')
+            print('Please ensure that Mezzmo has discovered the associated media files and confirm the movie name.')
+            #db.close()
+            input('Hit Enter to continue')
+            return movielist, movieID 
+        mgenlog = 'Mezzmo Movie selected: ' + movieID + ' - ' + movie
+        genLog(mgenlog)
+        #print(tvshow + "  " + seriesID)
+
+        movielist = getMovieList(key, movie, '')       
+        if len(movielist) == 0:
+            retry_movie = ''
+            while retry_movie != 'x' and len(movielist) == 0:
+                retry_movie = input('No movie found on TMDB with this title.  Enter new title to search or X to return:  \n')
+                movielist = getMovieList(key, retry_movie, '')  
+            if retry_movie.lower() == 'x'	:
+                return movielist, movieID 
+        #print(str(movielist))
+        #input('Hit enter to continue')
+        if direct == 0:
+            return movielist
+        else:                                                        # Return movie ID for direct Mezzmo updates
+            return movielist, movieID 
+
 
 def getMovieList(tmdb_key, movie, rel_year):
 
@@ -155,7 +286,7 @@ def getMovieList(tmdb_key, movie, rel_year):
         return movielist 
 
 
-def getMovieSelection(movielist):                      # Get Movie selection   
+def getMovieSelection(movielist, type = ''):              # Get Movie selection   
 
     try:
         global file
@@ -179,13 +310,13 @@ def getMovieSelection(movielist):                      # Get Movie selection
 
         choice = -2
         while choice != -1 or choice > len(movielist) - 1:
-            choice = input('\n Enter number of movie to get details or 0 to exit ?\n')
+            choice = input('\n Enter number of movie to get details or 0 to exit ?  ')
             if len(choice) > 0 and str(choice).isdigit() and int(choice) != 0:     # Vaild entry
                 choice = int(choice) - 1
             elif len(choice) == 0 or str(choice).isdigit() and int(choice) == 0:   # User exit
                 mgenlog = 'User requested to exit.'
                 genLog(mgenlog, 'Yes')
-                sys.exit()
+                return
             if not str(choice).isdigit() or choice > len(movielist) - 1:           # Invalid entry
                 print(' Invalid entry.  Please select a movie number')
                 choice = -2
@@ -193,15 +324,15 @@ def getMovieSelection(movielist):                      # Get Movie selection
                 mgenlog = 'User selected ' + str(choice + 1) + ' - ' + movielist[choice]['title']
                 genLog(mgenlog)
                 break
-
-        print ('\n Hit enter to use movie title as the NFO name or enter a new file ')
-        choice2 = input(' name to use.  (i.e. Road House 2024)  ?\n')
-        if len(choice2) > 0:
-            file = choice2
-            mgenlog = 'User entered custom NFO file name: ' + choice2
-            genLog(mgenlog)
+        
+        if type == 'nfo':                                              # Option to use a diferent NFO movie title
+            print ('\n Hit enter to use movie title as the NFO name or enter a new file ')
+            choice2 = input(' name to use.  (i.e. Road House 2024)  ?\n')
+            if len(choice2) > 0:
+                file = choice2
+                mgenlog = 'User entered custom NFO file name: ' + choice2
+                genLog(mgenlog)
         return movielist[choice]          
-
 
     except Exception as e:
         print (e)
@@ -248,16 +379,24 @@ def getMovieDetails(tmdb_key, movieselection):                    # Get Movie de
         return 0
 
 
-def parseMovieDetails(mdata):                                   # Parse JSON movie details data
+def parseMovieDetails(mdata, nfolocation, subfold, direct = 0):     # Parse JSON movie details data
 
     try:
         global file
+        movie_dict = {}
         if 'title' in mdata.keys():
-            if len(file) > 0:                                   # Use file name from user
+            if len(file) > 0:                                       # Use file name from user
                 title = file
             else:
                 title = mdata['title']
-            print(title)
+            #print(title)
+        if title != None:
+            title_split = title.split(' ' , 1)
+            #print(title_split)
+            if title_split[0].lower() in ['a', 'an', 'the']: 
+               sort_title = title_split[1] + ', ' + title_split[0]
+            else:
+                sort_title = title
         if 'id' in mdata.keys():
             id = str(mdata['id'])
         else:
@@ -356,7 +495,7 @@ def parseMovieDetails(mdata):                                   # Parse JSON mov
                 ['writer', 'screenplay', 'short story']:
                     writerlist.append(name)
                 elif department.lower() in ['production'] and job.lower() in       \
-                ['producer']:
+                ['producer', 'executive producer', 'co-producer']:
                     producerlist.append(name)
                 elif department.lower() in ['directing'] and job.lower() in       \
                 ['director']:
@@ -380,12 +519,39 @@ def parseMovieDetails(mdata):                                   # Parse JSON mov
         else:
             trailerlist = None
 
-        title = title.replace(':', '-')                       # Eliminate invalid file name characters
+        movie_dict['title'] = title
+        movie_dict['sorttitle'] = sort_title
+        movie_dict['plot'] = overview
+        movie_dict['overview'] = overview
+        movie_dict['tagline'] = tagline
+        movie_dict['collection'] = collection      
+        movie_dict['tmdb_id'] = id
+        movie_dict['imdb_id'] = imdb_id
+        movie_dict['rating'] = vote_average   
+        movie_dict['premiered'] = release_date
+        movie_dict['release_year'] = release_year
+        movie_dict['mpaa'] = mpaa
+        movie_dict['website'] = homepage   
+        movie_dict['genrelist'] = genrelist
+        movie_dict['studiolist'] = studiolist
+        movie_dict['writerlist'] = writerlist
+        movie_dict['producerlist'] = producerlist
+        movie_dict['directorlist'] = directorlist
+        movie_dict['actorlist'] = actorlist
+        movie_dict['trailerlist'] = trailerlist
 
+        #print(movie_dict)
+        #input('Hit enter to continue')
+
+        if direct == 1:
+            return movie_dict
+        
+        title = filenameFix(title)                                    # Eliminate invalid file name characters
+        nfofolder = getNFOfolder(nfolocation, subfold, title)           # Calculate NFO folder location  
         createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, collection, overview, \
-        genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist)
-        getArtwork(title, mdata)
-        createExtrasFile(title, id, vote_average, homepage, producerlist, actorlist, trailerlist)
+        genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist, nfofolder)
+        getArtwork(title, mdata, nfofolder)
+        createExtrasFile(title, id, vote_average, homepage, producerlist, actorlist, trailerlist, nfofolder)
         choice3 = input('\n Would you like to check for new actor / actress artwork (Y/N) ?\n')
         if choice3.lower() =='y':
             print('\n')
@@ -397,15 +563,292 @@ def parseMovieDetails(mdata):                                   # Parse JSON mov
 
     except Exception as e:
         print (e)
+        genLog(e)
         print(' There was an error parsing the movie details')
         return 0
 
-
-def createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, collection, overview, \
-    genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist): 
+def updateMezzmoMovie(file_id, movie_dict, mezzconn):    # Update Mezzmo Movie data
 
     try:
-        nfofile = 'nfo\\' + title + '.nfo'
+        db = openMezzmoDB(mezzconn)
+        title = movie_dict.get('title', '')
+        sorttitle = movie_dict.get('sorttitle', '')
+        plot = movie_dict.get('plot', '')
+        overview = movie_dict.get('overview', '')
+        tagline = movie_dict.get('tagline', '')
+        collection = movie_dict.get('collection', None)
+        tmdb_id = str(movie_dict.get('tmdb_id', ''))
+        imdb_id = str(movie_dict.get('imdb_id', ''))
+        rating = int(movie_dict.get('rating', '0'))
+        premiered = movie_dict.get('premiered', '')
+        release_year = movie_dict.get('release_year', '')
+        mpaa = movie_dict.get('mpaa', '')
+        website = movie_dict.get('website', '')
+        genrelist = movie_dict.get('genrelist', None)
+        studiolist = movie_dict.get('studiolist', None)
+        writerlist = movie_dict.get('writerlist', None)
+        producerlist = movie_dict.get('producerlist', None)
+        directorlist = movie_dict.get('directorlist', None)
+        actorlist = movie_dict.get('actorlist', None)
+        trailerlist = movie_dict.get('trailerlist', None)
+
+        #print(actorlist)
+
+        lkcurr = db.execute('SELECT Lock from MGOFile WHERE ID = ?', (file_id,))      # Check for media file lock
+        lktuple = lkcurr.fetchone()
+        if not lktuple or lktuple[0] == 1:
+            mgenlog = 'Unable to update Mezzmo MGOFile table due to lock on media file: ' + title
+            genLog(mgenlog, 'yes')
+            lockinput = input('Do you want to contineu with the Mezzmo metadata updates (Y/N) ? ')
+            if 'y' in lockinput.lower():
+                mgenlog = 'Continuing Mezzmo metadata updates'
+                genLog(mgenlog)
+            else:
+                mgenlog = 'User chose to not override the Mezzmo media lock.'
+                genLog(mgenlog)
+                db.close()
+                return
+        else:
+            mgenlog = 'Mezzmo update beginning: ' + title
+            genLog(mgenlog, 'yes')
+
+        try:                                               # Convert date time values for Mezzmo DB format
+            past_datetime = datetime.strptime("1899-12-30", "%Y-%m-%d")
+            new_datetime = datetime.strptime(premiered, "%Y-%m-%d")
+            days_since = float((new_datetime - past_datetime).days)
+            month = new_datetime.month
+            year = new_datetime.year
+        except:
+            days_since = 0.0
+            month = 0
+            year = 0
+            mgenlog = 'An error occurred converting the premiered date'
+            genLog(mgenlog) 
+
+        #print(title + '  ' + plot + '  ' + mpaa + '  ' + premiered + '  ' + tmdb_id + '  ' + website +  sorttitle)
+        #print('Release date and month: ' + str(days_since) + ' ' + str(month))
+
+        dccurr = db.execute('SELECT ID FROM MGOFileContentRating WHERE           \
+        ContentRating=?', (mpaa,))
+        dctuple = dccurr.fetchone()
+        del dccurr
+
+        if dctuple:                                        # Lookup Content Rating / Index in Mezzmo
+            crating = dctuple[0]
+        else:
+            crating = 0
+        
+        if collection != None:
+            dscurr = db.execute('SELECT ID FROM MGOFileAlbum WHERE Data=?', (collection,))       # Does series already Movie Collection in Mezzmo
+            dstuple = dscurr.fetchone()
+            del dscurr
+            #print('TV Show: ' + newseries)
+            if dstuple:                                                                          # If exists update Movie Collection series
+                db.execute('DELETE FROM MGOFileAlbumRelationship WHERE FileID=?', (file_id,))    # Delete existing series relationship
+                db.execute('INSERT into MGOFileAlbumRelationship (FileID, ID)     \
+                values (?, ?)', (file_id, dstuple[0],))
+            else:
+                db.execute('INSERT into MGOFileAlbum (Data) values (?)', (collection,))          # If not add new Movie Collection to Mezmo
+                mgenlog = 'Mezzmo Movie Collection not found and added to MGOFileAlbum: ' + collection
+                genLog(mgenlog, 'yes')
+                dscurr = db.execute('SELECT ID FROM MGOFileAlbum WHERE Data=?', (collection,))   # Get Movie Collection ID from Mezzmo
+                dstuple = dscurr.fetchone()
+                del dscurr                                                                       # Update movie with new series ID
+                db.execute('INSERT into MGOFileAlbumRelationship (FileID, ID)     \
+                values (?, ?)', (file_id, dstuple[0],))
+            mgenlog = 'Movie Collection name updated for: ' + collection
+            genLog(mgenlog, 'Yes')
+
+        db.execute('UPDATE MGOfile set Title=?, Description=?, Ranking=?, Month=?,     \
+        ReleaseDate=?, Year=?, TheMovieDb_ID=?, URL=?, SortTitle=?, ContentRatingID=?, \
+        IMDB_ID=?                                                                      \
+        WHERE ID=?', (title, plot, rating, month, days_since, year, tmdb_id, website,  \
+        sorttitle, crating, imdb_id, file_id,))
+        db.execute('DELETE FROM MGOAlbumArtistRelationship WHERE FileID=?', (file_id,))
+        mgenlog = 'Mezzmo metadata MGOfile updates complete.'
+        genLog(mgenlog, 'yes')
+
+        if genrelist != None and len(genrelist) > 0:       # Genre table updates
+            db.execute('DELETE FROM MGOFileGenreRelationship WHERE FileID=?', (file_id,))
+            for genre in genrelist:
+                #print('Checking genre: ' + genre)
+                dccurr = db.execute('SELECT ID FROM MGOFileGenre WHERE Data=?', (genre,))
+                dctuple = dccurr.fetchone()
+                del dccurr
+                if dctuple:
+                    db.execute('INSERT into MGOFileGenreRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dctuple[0],))
+                else:
+                    mgenlog = 'Mezzmo genre not found in MGOFileGenre: ' + genre
+                    genLog(mgenlog, 'yes')
+            mgenlog = 'Mezzmo metadata genre updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB genrelist empty.  No Mezzmo genre updates to process.'
+            genLog(mgenlog, 'yes')
+
+        if actorlist != None and len(actorlist) > 0:       # Actor tables updates
+            #print(actorlist)
+            db.execute('DELETE FROM MGOFileArtistRelationship WHERE FileID=?', (file_id,))
+            for actor in actorlist:
+                #actor = actors[0]                          # Parse name from list of lists
+                #print('Checking actor: ' + actor)
+                dacurr = db.execute('SELECT ID FROM MGOFileArtist WHERE Data=?', (actor,))
+                datuple = dacurr.fetchone()
+                del dacurr
+                if datuple:
+                    db.execute('INSERT into MGOFileArtistRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, datuple[0],))
+                else:
+                    db.execute('INSERT into MGOFileArtist (Data) values (?)', (actor,))
+                    mgenlog = 'Mezzmo actor not found and added to in MGOFileArtist: ' + actor
+                    genLog(mgenlog, 'yes')
+                    dacurr = db.execute('SELECT ID FROM MGOFileArtist WHERE Data=?', (actor,))
+                    datuple = dacurr.fetchone()
+                    del dacurr                                      
+                    db.execute('INSERT into MGOFileArtistRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, datuple[0],))
+            mgenlog = 'Mezzmo metadata actor updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB actorlist empty.  No Mezzmo actor updates to process.'
+            genLog(mgenlog, 'yes')
+
+        if studiolist != None and len(studiolist) > 0:       # Studio tables updates
+            db.execute('DELETE FROM MGOFileProductionCompanyRelationship WHERE FileID=?', (file_id,))
+            for studio in studiolist:
+                #print('Checking studio: ' + studio)
+                dscurr = db.execute('SELECT ID FROM MGOFileProductionCompany WHERE Data=?', (studio,))
+                dstuple = dscurr.fetchone()
+                del dscurr
+                if dstuple:
+                    db.execute('INSERT into MGOFileProductionCompanyRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dstuple[0],))
+                else:
+                    db.execute('INSERT into MGOFileProductionCompany (Data) values (?)', (studio,))
+                    mgenlog = 'Mezzmo studio not found and added to in MGOFileProductionCompany: ' + studio
+                    genLog(mgenlog, 'yes')
+                    dscurr = db.execute('SELECT ID FROM MGOFileProductionCompany WHERE Data=?', (studio,))
+                    dstuple = dscurr.fetchone()
+                    del dscurr                                      
+                    db.execute('INSERT into MGOFileProductionCompanyRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dstuple[0],))
+            mgenlog = 'Mezzmo metadata studio updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB studiolist empty.  No Mezzmo studio updates to process.'
+            genLog(mgenlog, 'yes')   
+  
+        if writerlist != None and len(writerlist) > 0:       # Writer tables updates
+            db.execute('DELETE FROM MGOFileWriterRelationship WHERE FileID=?', (file_id,))
+            for writer in writerlist:
+                #print('Checking writer: ' + writer)
+                dwcurr = db.execute('SELECT ID FROM MGOFileWriter WHERE Data=?', (writer,))
+                dwtuple = dwcurr.fetchone()
+                del dwcurr
+                if dwtuple:
+                    db.execute('INSERT into MGOFileWriterRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dwtuple[0],))
+                else:
+                    db.execute('INSERT into MGOFileWriter (Data) values (?)', (writer,))
+                    mgenlog = 'Mezzmo writer not found and added to in MGOFileWriter: ' + writer
+                    genLog(mgenlog, 'yes')
+                    dwcurr = db.execute('SELECT ID FROM MGOFileWriter WHERE Data=?', (writer,))
+                    dwtuple = dwcurr.fetchone()
+                    del dwcurr                                      
+                    db.execute('INSERT into MGOFileWriterRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dwtuple[0],))
+            mgenlog = 'Mezzmo metadata writer updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB writerlist empty.  No Mezzmo writer updates to process.'
+            genLog(mgenlog, 'yes')           
+
+        if directorlist != None and len(directorlist) > 0:       # Director tables updates
+            db.execute('DELETE FROM MGOFileCreatorRelationship WHERE FileID=?', (file_id,))
+            for director in directorlist:
+                #print('Checking director: ' + director)
+                ddcurr = db.execute('SELECT ID FROM MGOFileCreator WHERE Data=?', (director,))
+                ddtuple = ddcurr.fetchone()
+                del ddcurr
+                if ddtuple:
+                    db.execute('INSERT into MGOFileCreatorRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, ddtuple[0],))
+                else:
+                    db.execute('INSERT into MGOFileCreator (Data) values (?)', (director,))
+                    mgenlog = 'Mezzmo director not found and added to in MGOFileCreator: ' + director
+                    genLog(mgenlog, 'yes')
+                    ddcurr = db.execute('SELECT ID FROM MGOFileCreator WHERE Data=?', (director,))
+                    ddtuple = ddcurr.fetchone()
+                    del ddcurr                                      
+                    db.execute('INSERT into MGOFileCreatorRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, ddtuple[0],))
+            mgenlog = 'Mezzmo metadata director updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB directorlist empty.  No Mezzmo director updates to process.'
+            genLog(mgenlog, 'yes')           
+
+        if producerlist != None and len(producerlist) > 0:       # Producer tables updates
+            db.execute('DELETE FROM MGOFileProducerRelationship WHERE FileID=?', (file_id,))
+            for producer in producerlist:
+                #print('Checking producer: ' + producer)
+                dpcurr = db.execute('SELECT ID FROM MGOFileProducer WHERE Data=?', (producer,))
+                dptuple = dpcurr.fetchone()
+                del dpcurr
+                if dptuple:
+                    db.execute('INSERT into MGOFileProducerRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dptuple[0],))
+                else:
+                    db.execute('INSERT into MGOFileProducer (Data) values (?)', (producer,))
+                    mgenlog = 'Mezzmo producer not found and added to in MGOFileProducer: ' + producer
+                    genLog(mgenlog, 'yes')
+                    dpcurr = db.execute('SELECT ID FROM MGOFileProducer WHERE Data=?', (producer,))
+                    dptuple = dpcurr.fetchone()
+                    del dpcurr                                      
+                    db.execute('INSERT into MGOFileProducerRelationship (FileID, ID)     \
+                    values (?, ?)', (file_id, dptuple[0],))
+            mgenlog = 'Mezzmo metadata producer updates complete.'
+            genLog(mgenlog, 'yes')
+        else:
+            mgenlog = 'TMDB producerlist empty.  No Mezzmo producer updates to process.'
+            genLog(mgenlog, 'yes')   
+
+        db.commit()
+        db.close()
+        time.sleep(0.1)
+
+        mgenlog = 'Mezzmo metadata successfully updated.'
+        genLog(mgenlog, 'yes')
+
+        addtrailers = input('Do you want to update the movie trailer information (Y/N) ? ')
+        if addtrailers.lower() == 'y':
+
+            db = openMezzmoDB(mezzconn)
+            db.execute('DELETE from MGOFIleExtras WHERE FileID=?', (file_id,))
+            count = 1
+            for trailer in trailerlist:
+                db.execute('INSERT into MGOFIleExtras (ID, FileID, TypeUID, File) values  \
+                (?, ?, ?, ?)', (count, file_id, 8388612, trailer,))
+                count += 1
+            db.commit()
+            db.close()
+            mgenlog = 'Mezzmo movie trailers successfully updated.'
+            genLog(mgenlog, 'yes')
+
+    except Exception as e:
+        print (e)
+        fileh.close()
+        mgenlog = ' There was an error updating Mezzmo movie metdata.'
+        genLog(mgenlog, 'Yes')
+        db.close()
+
+
+def createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, collection, overview, \
+    genrelist, studiolist, writerlist, producerlist, directorlist, actorlist, trailerlist, nfofolder): 
+
+    try:
+        nfofile = nfofolder + title + '.nfo'
         mgenlog = 'Target NFO file: ' + nfofile
         genLog(mgenlog)
         currTime = datetime.now().strftime('%Y-%m-%d %H:%M:%S') 
@@ -494,12 +937,12 @@ def createNfoFile(title, id, imdb_id, tagline, homepage, release_date, mpaa, col
         return 0
     
 
-def getArtwork(title, mdata):                # Generate artwork files
+def getArtwork(title, mdata, nfofolder):       # Generate artwork files
 
     try:
         if 'poster_path' in mdata.keys() and mdata['poster_path'] != None:
             posterurl = poster_base + mdata['poster_path']        
-            posterfile = 'nfo\\' + title + '-poster.jpg'    
+            posterfile = nfofolder + title + '-poster.jpg'    
             resource = urllib.request.urlopen(posterurl)
             output = open(posterfile,"wb")
             output.write(resource.read())
@@ -512,7 +955,7 @@ def getArtwork(title, mdata):                # Generate artwork files
 
         if 'backdrop_path' in mdata.keys() and mdata['backdrop_path'] != None:
             backdropurl = backdrop_base + mdata['backdrop_path']        
-            backdropfile = 'nfo\\' + title + '-fanart.jpg'        
+            backdropfile = nfofolder + title + '-fanart.jpg'        
             resource = urllib.request.urlopen(backdropurl)
             output = open(backdropfile,"wb")
             output.write(resource.read())
@@ -530,10 +973,10 @@ def getArtwork(title, mdata):                # Generate artwork files
         return 0
 
 
-def createExtrasFile(title, tmdb_id, vote_average, homepage, producerlist, actorlist, trailerlist):
+def createExtrasFile(title, tmdb_id, vote_average, homepage, producerlist, actorlist, trailerlist, nfofolder):
 
     try:
-        extfile = 'nfo\\' + title + '-extras.txt'
+        extfile = nfofolder + title + '-extras.txt'
         mgenlog = 'Target Extras file: ' + extfile
         genLog(mgenlog)
         currTime = datetime.now().strftime('%Y-%m-%d %H:%M:%S') 

@@ -1,3 +1,25 @@
+1.0.26  12/4/2026
+
+- Fixed bug which would cause an error when trying direct Mezzmo database updates for a movie 
+which was entered but not found in the Mezzmo database.
+- Movie NFO subfolder config option now working and movie NFO files will be placed in subfolders
+when this option is enabled.
+- Added Executive Producer and Co-Producer to the Producer role for movies and TV Shows
+- Added Meta Option #4 to directly update Mezzmo database for movies.
+- Fixed error which could occur creating NFO files when movie titles contain characters which
+ are not valid for file names (i.e. ?:/"\ etc..).  Invalid characters will now be replaced 
+with an underscore _ character.
+- Added displaying seasons and episodes to select when creating TV Show NFO files or directly
+updating Mezzmo.  This also eliminated attempting season updates which did not exist in Mezzmo.
+- Added config option to fetch guest start or not for TV shows.
+- Added a config option to put NFO / artwork files for TV Shows in subfolders bases up the TV
+series name vs. all in a single folder
+- Fixed error which could occur creating NFO / series.xml files when TV Show titles and similar
+contain characters which are not valid for file names (i.e. ?:/"\ etc..).  Invalid characters
+will now be replaced with an underscore _ character.
+- Fixed bug where episode NFO files were being written to the base folder instead of the proper
+config file location. 
+
 v1.0.25  10/20/2026
 
 - Added new Mezzmo maintenance features to reindex, compact and backup Mezzmo database.  This

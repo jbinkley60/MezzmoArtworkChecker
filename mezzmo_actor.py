@@ -36,8 +36,8 @@ if len(sys.argv) == 3:
     sysarg1 = sys.argv[1].lower()    
     sysarg2 = sys.argv[2].lower()
 
-version_name = 'version v1.0.25'
-version  = "1.0.25"
+version_name = 'version v1.0.26'
+version  = "1.0.26"
 
 def getConfig():
 
@@ -176,8 +176,29 @@ def getConfig():
                 except:
                     mezzdisksp = '50'
         else:
-            mezzdisksp = '50'                                           # handle line missing from config file
-
+            mezzdisksp = '50'                                          # handle line missing from config file
+        if linecount >= 17:
+            data = fileh.readline()                                    # select fetching guest stars
+            if data != '':
+                datar = data.split('#')                                # Remove comments
+                guestinit = datar[0].strip().rstrip("\n").lower()      # cleanup unwanted characters
+                if guestinit in ['yes', 'no']:                         # check for valid setting
+                    getguest = guestinit
+                else:
+                    getguest = 'yes'                                   # Default to get guest stars
+        else:
+            getguest = 'yes'                                           # handle line missing from config file
+        if linecount >= 18:
+            data = fileh.readline()                                    # select NFO subfolders
+            if data != '':
+                datas = data.split('#')                                # Remove comments
+                subfinit = datas[0].strip().rstrip("\n").lower()       # cleanup unwanted characters
+                if subfinit in ['yes', 'no']:                          # check for valid setting
+                    subfold = subfinit
+                else:
+                    subfold = 'no'                                     # Default to no subfolders
+        else:
+            subfold = 'no'                                             # handle line missing from config file
         fileh.close()                                                  # close the file
 
 
@@ -199,7 +220,9 @@ def getConfig():
                      'uplocation': uplocation,
                      'nfolocation': nfolocation,
                      'mezzbackups': mezzbackups,
-                     'mezzdisksp': mezzdisksp
+                     'mezzdisksp': mezzdisksp,
+                     'getguest': getguest,
+                     'subfold': subfold
                     }
         
         initializeLog(ac_config)                 # Initial logger global variables
@@ -216,7 +239,7 @@ def getConfig():
 
         configuration = [mezzmodbfile, mezzmoposterpath, imdb_key, imdb_count, tmdb_key]
         configuration1 = [tmdb_count, retry_limit, logoutfile, imgsize, mezzconn, mezzfull, language,  \
-        uplocation, mezzbackups, mezzdisksp]
+        uplocation, mezzbackups, mezzdisksp, getguest, subfold]
         mgenlog = ("Mezzmo Artwork Checker started - " + version)
         genLog(mgenlog, 'Yes')
         genLog(str(configuration))               # Record configuration to logfile
